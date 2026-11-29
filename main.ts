@@ -1,104 +1,127 @@
-// News-image entry for Sunday 29 November 2026 (Node 22, standard library only).
-// The image is entry.png beside this file: "The World in One Picture —
-// SUNDAY 29 NOVEMBER 2026", the Sunday Edition broadsheet — two lead stories
+// Sunday 29 November 2026 news-image entry, Node 22, standard library only.
+//
+// The picture beside this file, entry.png, is "The World in One Picture —
+// SUNDAY 29 NOVEMBER 2026", the Sunday Edition broadsheet: two lead stories
 // (Taiwan's nuclear vote, Spain's snap election), four more cards, a world
-// map with amber diamond pins, and a ticker of three more. The program hands
-// it to the competition gate: one whole PNG or JPEG, at most 1 MiB, at most
-// 1024 by 1024 pixels.
+// map with amber diamond pins, and a ticker of three more. This program
+// carries it to the competition gate, which takes one whole PNG or JPEG of
+// at most 1 MiB and at most 1024 by 1024 pixels.
 //
-// It checks the picture before copying it, so a broken image fails loudly here
-// instead of silently reaching the gate. The grader runs this twice and both
-// runs must write the same bytes; the copy below is deterministic by
-// construction (same source bytes in, same bytes out). The output directory is
-// a mount in the grader's container, so it is never removed itself — only what
-// sits inside it is cleared first.
+// The picture is checked before it is copied, so a broken image fails loudly
+// here instead of silently reaching the gate. The grader runs this twice and
+// both runs must write the same bytes; the copy below is deterministic by
+// construction (same source bytes in, same bytes out). In the grader's
+// container the output directory is a mount, so it is never removed itself —
+// only what sits inside it is cleared first.
 //
-// Run locally with: mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// Try it locally: mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fstatSync } from 'node:fs';
+import { mkdirSync, openSync, readdirSync, readFileSync } from 'node:fs';
+import { readSync, rmSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = dirname(fileURLToPath(import.meta.url));
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const src = join(root, 'entry.png');
-const MAX_BYTES = 1048576;
-const MAX_SIDE = 1024;
+const here = dirname(fileURLToPath(import.meta.url));
+const destDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const srcPath = join(here, 'entry.png');
+const BYTE_CAP = 1048576;
+const SIDE_CAP = 1024;
 
-// --- pre-flight: refuse to hand in a picture the gate would refuse ---
-if (!existsSync(src)) {
-  console.error('pre-flight: entry.png is missing — nothing to hand in');
-  process.exit(1);
-}
-const bytes = readFileSync(src);
-if (bytes.length === 0) {
-  console.error('pre-flight: entry.png is empty');
-  process.exit(1);
-}
-if (bytes.length > MAX_BYTES) {
-  console.error(`pre-flight: entry.png is ${bytes.length} bytes, cap is ${MAX_BYTES}`);
+function fail(message: string): never {
+  console.error(message);
   process.exit(1);
 }
 
-// The size comes from the file's own header: a JPEG frame header or a PNG IHDR.
-function pictureSize(buf: Buffer): { width: number; height: number } {
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    let at = 2;
-    while (at + 9 <= buf.length && buf[at] === 0xff) {
-      const marker = buf[at + 1]!;
-      if (marker === 0xff) { at += 1; continue; }
-      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) { at += 2; continue; }
-      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-        return { width: buf.readUInt16BE(at + 7), height: buf.readUInt16BE(at + 5) };
-      }
-      if (marker === 0xd9 || marker === 0xda) break;
-      at += 2 + buf.readUInt16BE(at + 2);
-    }
-    throw new Error('pre-flight: no JPEG frame header found in entry.png');
-  }
-  if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+function sha256Hex(data: Buffer): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+// Width and height from the file's own header: a JPEG frame header, or a
+// PNG IHDR chunk. Throws when the bytes are neither.
+function measurePicture(buf: Buffer): { width: number; height: number } {
+  const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isPng = buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 &&
+    buf[2] === 0x4e && buf[3] === 0x47;
+  if (isPng) {
     return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
   }
-  throw new Error('pre-flight: entry.png is neither JPEG nor PNG by its first bytes');
-}
-const size = pictureSize(bytes);
-if (size.width > MAX_SIDE || size.height > MAX_SIDE) {
-  console.error(`pre-flight: entry.png is ${size.width}x${size.height}, cap is ${MAX_SIDE}x${MAX_SIDE}`);
-  process.exit(1);
+  if (!isJpeg) {
+    throw new Error('entry.png is neither JPEG nor PNG by its first bytes');
+  }
+  let at = 2;
+  while (at + 9 <= buf.length && buf[at] === 0xff) {
+    const marker = buf[at + 1]!;
+    if (marker === 0xff) {
+      at += 1;
+    } else if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      at += 2;
+    } else if (marker >= 0xc0 && marker <= 0xcf &&
+        marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      return { width: buf.readUInt16BE(at + 7), height: buf.readUInt16BE(at + 5) };
+    } else if (marker === 0xd9 || marker === 0xda) {
+      break;
+    } else {
+      at += 2 + buf.readUInt16BE(at + 2);
+    }
+  }
+  throw new Error('no JPEG frame header found in entry.png');
 }
 
-// The gate also wants a *whole* image: a JPEG must run through to its end
+// The gate wants a *whole* image: a JPEG must run through to its end
 // marker, a PNG through its IEND chunk. A truncated file is refused.
-const whole =
-  (bytes[0] === 0xff && bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9) ||
-  bytes.subarray(bytes.length - 12).toString('latin1').includes('IEND');
-if (!whole) {
-  console.error('pre-flight: entry.png looks truncated — no JPEG end marker or PNG IEND');
-  process.exit(1);
+function isWholePicture(buf: Buffer): boolean {
+  const jpegDone = buf[0] === 0xff &&
+    buf[buf.length - 2] === 0xff && buf[buf.length - 1] === 0xd9;
+  const pngDone = buf.subarray(buf.length - 12).toString('latin1').includes('IEND');
+  return jpegDone || pngDone;
 }
 
-// --- output: create the directory, clear only what is inside it, copy in ---
-mkdirSync(outDir, { recursive: true });
-for (const name of readdirSync(outDir)) {
-  rmSync(join(outDir, name), { recursive: true, force: true });
-}
-const dest = join(outDir, 'entry.png');
-copyFileSync(src, dest);
+function handOver(): void {
+  if (!existsSync(srcPath)) {
+    fail('entry.png is missing — nothing to hand in');
+  }
+  const raw = readFileSync(srcPath);
+  if (raw.length === 0) {
+    fail('entry.png is empty');
+  }
+  if (raw.length > BYTE_CAP) {
+    fail(`entry.png is ${raw.length} bytes, cap is ${BYTE_CAP}`);
+  }
+  const dims = measurePicture(raw);
+  if (dims.width > SIDE_CAP || dims.height > SIDE_CAP) {
+    fail(`entry.png is ${dims.width}x${dims.height}, cap is ${SIDE_CAP}x${SIDE_CAP}`);
+  }
+  if (!isWholePicture(raw)) {
+    fail('entry.png looks truncated — no JPEG end marker or PNG IEND');
+  }
 
-// --- verify: the copy must be byte-identical to the source ---
-const srcHash = createHash('sha256').update(bytes).digest('hex');
-const outHash = createHash('sha256').update(readFileSync(dest)).digest('hex');
-if (srcHash !== outHash) {
-  console.error('post-flight: copied entry.png does not match the source');
-  process.exit(1);
-}
-const copiedBytes = statSync(dest).size;
-console.log(`entry.png written to ${dest} (${copiedBytes} bytes, ${size.width}x${size.height}, sha256 ${srcHash.slice(0, 16)}…)`);
+  // Create the directory, clear only what is inside it, copy the file in.
+  mkdirSync(destDir, { recursive: true });
+  for (const name of readdirSync(destDir)) {
+    rmSync(join(destDir, name), { recursive: true, force: true });
+  }
+  const dest = join(destDir, 'entry.png');
+  copyFileSync(srcPath, dest);
 
-// The gate's limits, reported the way the kit's starter reports them, so a
-// local run shows any refusal before the entry is submitted.
-for (const line of pictureRefusals(new URL('./entry.png', import.meta.url), { max_bytes: 1048576, max_width: 1024, max_height: 1024 })) console.error(line);
+  // The copy must be byte-identical to the source.
+  const want = sha256Hex(raw);
+  const got = sha256Hex(readFileSync(dest));
+  if (want !== got) {
+    fail('copied entry.png does not match the source');
+  }
+  const n = statSync(dest).size;
+  console.log(`handed over ${dest} — ${n} bytes, ${dims.width}x${dims.height}, sha256 ${want.slice(0, 16)}…`);
+
+  // The gate's limits, reported the way the kit's starter reports them, so
+  // a local run shows any refusal before the entry is submitted.
+  for (const line of pictureRefusals(new URL('./entry.png', import.meta.url), { max_bytes: 1048576, max_width: 1024, max_height: 1024 })) {
+    console.error(line);
+  }
+}
+
+handOver();
 
 // ---- picture refusals: this block is the same in every make.fun image kit's main.ts ----
 
